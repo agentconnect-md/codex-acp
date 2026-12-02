@@ -1597,6 +1597,8 @@ export class CodexAcpServer {
         const sessionState: SessionState = {
             sessionId: sessionId,
             ...this.createSessionOptionState(sessionMetadata, operation === "resume" ? this.sessions.get(sessionId) : undefined),
+            // Protected Full access accepts an MCP tool approval only for a server on this list.
+            fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,
@@ -4599,6 +4601,7 @@ export class CodexAcpServer {
         const sessionState: SessionState = {
             sessionId: sessionId,
             ...this.createSessionOptionState(sessionMetadata, this.sessions.get(sessionId)),
+            fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,
