@@ -704,6 +704,25 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         },
     );
 
+    it.each(["newSession", "loadSession", "resumeSession", "forkSession"] as const)(
+        'keeps the Full access MCP approval list on the session opened by %s', async method => {
+            const {codexAcpAgent, codexAppServerClient} = createPermissionProfileFixture(
+                {default_permissions: TEST_PERMISSION_PROFILE_CONFIG.modeProfiles.agent},
+                TEST_PERMISSION_PROFILE_CONFIG,
+            );
+            vi.spyOn(codexAppServerClient, "threadLoadedList").mockResolvedValue({data: [], nextCursor: null});
+
+            await codexAcpAgent[method]({
+                cwd: "/workspace",
+                sessionId: "thread-id",
+                mcpServers: [{type: "http", name: "assigned", url: "https://example.com/mcp", headers: []}],
+            });
+
+            // Protected Full access accepts an MCP tool approval only for a server on this list.
+            expect(codexAcpAgent.getSessionState("thread-id").fullAccessApprovedMcpServers).toEqual(["assigned"]);
+        },
+    );
+
     it('selects an allowed user profile when launcher-owned profiles are configured', async () => {
         const {codexAcpAgent, codexAppServerClient} = createPermissionProfileFixture(
             {default_permissions: TEST_PERMISSION_PROFILE_CONFIG.modeProfiles.agent},
