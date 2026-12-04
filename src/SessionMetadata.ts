@@ -36,6 +36,7 @@ export type SessionMetadata = SessionOptionMetadata & {
     /** Whether `thread/revert` takes the thread, see `isRewindableThread`. */
     rewindable?: boolean,
     rolloutPath?: string | null,
+    fullAccessApprovedMcpServers?: string[],
 }
 
 export type SessionMetadataWithThread = SessionMetadata & {
