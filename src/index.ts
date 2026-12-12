@@ -15,6 +15,7 @@ import {prepareCodexStartupConfig} from "./CodexConfigOverride";
 import {createAcpAgentRouter} from "./AcpAgentRouter";
 import type {AcpClientConnection, AcpV2Connection} from "./ACPSessionConnection";
 import type {McpOverAcpToHttp} from "./McpServerConfig";
+import {PERMISSION_PROFILE_CONFIG_ENV, readPermissionProfileConfig} from "./PermissionProfileConfig";
 
 if (process.argv.includes("--version")) {
     console.log(`${packageJson.name} ${packageJson.version}`);
@@ -47,9 +48,17 @@ function startAcpServer() {
     const authRequestString = process.env["DEFAULT_AUTH_REQUEST"];
     const modelProvider = process.env["MODEL_PROVIDER"];
     const config = configString ? JSON.parse(configString) : undefined;
-    const {sessionConfig, appServerStartupArgs} = prepareCodexStartupConfig(config);
+    const hookConfig = prepareCodexStartupConfig(config);
+    const sessionConfig = hookConfig.sessionConfig;
     const parsedAuthRequest = authRequestString ? JSON.parse(authRequestString) : undefined;
     const defaultAuthRequest = parsedAuthRequest && isCodexAuthRequest(parsedAuthRequest) ? parsedAuthRequest : undefined;
+    const permissionProfileConfig = readPermissionProfileConfig();
+    const codexEnv = {...process.env};
+    delete codexEnv[PERMISSION_PROFILE_CONFIG_ENV];
+    const appServerStartupArgs = [
+        ...hookConfig.appServerStartupArgs,
+        ...(permissionProfileConfig?.configOverrides.flatMap(override => ["-c", override]) ?? []),
+    ];
 
     logger.log("Startup", {
         name: packageJson.name,
@@ -63,8 +72,7 @@ function startAcpServer() {
 
     const startupState = {
         appServerStartupArgs,
-        providerStartupConfig: providerStartupConfig(modelProvider ?? null, sessionConfig ?? {}, null),
-    };
+        providerStartupConfig: providerStartupConfig(modelProvider ?? null, sessionConfig ?? {}, null),    };
     const startup = appServerStartup(startupState);
     const codexProcessState: CodexProcessState = {
         // The supervisor disposes the connection itself, after the last output of the process was read.
@@ -73,6 +81,8 @@ function startAcpServer() {
         config: sessionConfig,
         ...startupState,
         modelProvider,
+        env: codexEnv,
+        permissionProfileConfig,
         stderr: "",
     };
     const supervisor = new CodexAppServerSupervisor(codexProcessState);
@@ -87,8 +97,7 @@ function startAcpServer() {
 
     function createAgent(connection: AcpClientConnection | AcpV2Connection, toHttp: McpOverAcpToHttp): CodexAcpServer {
         const appServerClient = new CodexAppServerClient(codexProcessState.connection.connection);
-        const codexClient = new CodexAcpClient(appServerClient, sessionConfig, modelProvider, toHttp);
-        return new CodexAcpServer(
+        const codexClient = new CodexAcpClient(appServerClient, sessionConfig, modelProvider, toHttp, permissionProfileConfig);        return new CodexAcpServer(
             connection,
             codexClient,
             defaultAuthRequest,
