@@ -622,9 +622,12 @@ describe('ACP server test', { timeout: 40_000 }, () => {
 
     function createPermissionProfileFixture(
         config: Record<string, unknown>,
-        readRequirements: () => Promise<unknown> = async () => ({requirements: null}),
-        profileConfig?: PermissionProfileConfig,
+        profileConfigOrReadRequirements?: PermissionProfileConfig | (() => Promise<unknown>),
     ) {
+        const readRequirements = typeof profileConfigOrReadRequirements === "function"
+            ? profileConfigOrReadRequirements : async () => ({requirements: null});
+        const profileConfig = typeof profileConfigOrReadRequirements === "function"
+            ? undefined : profileConfigOrReadRequirements;
         vi.stubEnv("INITIAL_AGENT_MODE", undefined);
         const mockFixture = createCodexMockTestFixture(undefined, undefined, profileConfig);
         const codexAcpClient = mockFixture.getCodexAcpClient();
