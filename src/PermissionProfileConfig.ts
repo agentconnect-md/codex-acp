@@ -15,13 +15,17 @@ const permissionProfileConfigSchema = z.object({
 
 export type PermissionProfileConfig = z.infer<typeof permissionProfileConfigSchema>;
 
-export function sessionPermissionProfiles(meta: Record<string, unknown> | null | undefined, launcher?: PermissionProfileConfig) {
+export function sessionPermissionProfiles(
+    meta: Record<string, unknown> | null | undefined,
+    launcher?: PermissionProfileConfig,
+    startupProfileIds: readonly string[] = [],
+) {
     const raw = z.object({codex: z.object({permissionProfiles: z.unknown().optional()}).optional()})
         .passthrough().safeParse(meta ?? {});
     const profiles = raw.success ? raw.data.codex?.permissionProfiles : undefined;
     if (profiles == null) return undefined;
     const parsed = z.record(z.string(), z.record(z.string(), z.json())).safeParse(profiles);
-    const allowed = new Set(Object.values(launcher?.modeProfiles ?? {}));
+    const allowed = new Set([...Object.values(launcher?.modeProfiles ?? {}), ...startupProfileIds]);
     if (!parsed.success || Object.keys(parsed.data).some(id => !allowed.has(id))) {
         throw RequestError.invalidParams(undefined, "Session permission profiles must name launcher-owned profiles");
     }

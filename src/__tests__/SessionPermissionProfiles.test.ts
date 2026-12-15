@@ -21,4 +21,10 @@ describe("session permission profiles", () => {
         expect(() => sessionPermissionProfiles(meta)).toThrow();
         expect(sessionPermissionProfiles(meta, launcher)).toEqual(permissionProfiles);
     });
+
+    it("accepts the profiles that the launch config defines, without the legacy launcher config", () => {
+        const permissionProfiles = {team: {extends: ":workspace", filesystem: {"/repo/.git/hooks": "read"}}};
+        expect(sessionPermissionProfiles({codex: {permissionProfiles}}, undefined, ["team"])).toEqual(permissionProfiles);
+        expect(() => sessionPermissionProfiles({codex: {permissionProfiles: {other: {}}}}, undefined, ["team"])).toThrow();
+    });
 });

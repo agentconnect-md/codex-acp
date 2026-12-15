@@ -1094,6 +1094,10 @@ describe("CodexACPAgent - loadSession", () => {
         codexAppServerClient.threadReadWithHistory = vi.fn().mockResolvedValue({
             thread: thread,
         });
+        vi.spyOn(codexAcpClient, "supportsSessionPermissionProfiles").mockReturnValue(true);
+        codexAppServerClient.configRead = vi.fn().mockResolvedValue({
+            config: {}, origins: {}, layers: [{name: {type: "user", file: "/home/test/.codex/config.toml"}, version: "1", config: {mcp_servers: {"codex-mcp": {url: "https://mcp.example.test"}}}}],
+        });
 
         await codexAcpAgent.initialize({ protocolVersion: 1 });
 
@@ -1105,11 +1109,11 @@ describe("CodexACPAgent - loadSession", () => {
                 command: "npx",
                 args: ["broken"],
                 env: [],
-            }],
+            }, {name: "codex-mcp", command: "npx", args: ["codex"], env: []}],
         });
 
         await vi.waitFor(() => {
-            expect(codexAcpAgent.getSessionState("session-1").sessionMcpServers).toEqual(["broken-mcp"]);
+            expect(codexAcpAgent.getSessionState("session-1").sessionMcpServers).toEqual(["broken-mcp", "codex-mcp"]);
         });
 
         fixture.sendServerNotification({
@@ -1117,7 +1121,7 @@ describe("CodexACPAgent - loadSession", () => {
             params: { threadId: "session-1", name: "broken-mcp", status: "failed", error: "boom" }
         });
 
-        await loadPromise;
+        expect((await loadPromise)._meta).toEqual({codex: {skippedMcpServers: ["codex-mcp"]}});
 
         await vi.waitFor(() => {
             const dump = fixture.getAcpConnectionDump([]);
