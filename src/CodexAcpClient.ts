@@ -209,6 +209,8 @@ export class CodexAcpClient {
         modelProvider?: string,
         private readonly mcpOverAcpToHttp?: McpOverAcpToHttp,
         permissionProfileConfig?: PermissionProfileConfig,
+        /** Profiles that `CODEX_CONFIG.permissions` defines at app-server startup. */
+        private readonly startupPermissionProfileIds: readonly string[] = [],
     ) {
         this.codexClient = codexClient;
         this.config = codexConfig ?? {};
@@ -232,7 +234,7 @@ export class CodexAcpClient {
      * that the agent set at runtime (gateway auth, `providers/set`) is copied by {@link adoptRoutingFrom}.
      */
     withAppServer(codexClient: CodexAppServerClient): CodexAcpClient {
-        const client = new CodexAcpClient(codexClient, this.config, this.modelProvider ?? undefined, this.mcpOverAcpToHttp, this.permissionProfileConfig);
+        const client = new CodexAcpClient(codexClient, this.config, this.modelProvider ?? undefined, this.mcpOverAcpToHttp, this.permissionProfileConfig, this.startupPermissionProfileIds);
         client.adoptRoutingFrom(this);
         return client;
     }
@@ -1282,7 +1284,7 @@ export class CodexAcpClient {
     }
 
     supportsSessionPermissionProfiles(): boolean {
-        return this.permissionProfileConfig !== undefined;
+        return this.permissionProfileConfig !== undefined || this.startupPermissionProfileIds.length > 0;
     }
 
     private approvalPolicyForMode(agentMode: AgentMode): AgentMode["approvalPolicy"] {
@@ -1430,7 +1432,7 @@ export class CodexAcpClient {
             baseUrl: activeProvider.baseUrl,
         });
         const overrides = mcpServers.length ? expandConfigTables(this.config, "mcp_servers", "features") : this.config;
-        const permissionProfilesOverride = sessionPermissionProfiles(meta, this.permissionProfileConfig);
+        const permissionProfilesOverride = sessionPermissionProfiles(meta, this.permissionProfileConfig, this.startupPermissionProfileIds);
         const mergedConfig = disableUnsupportedSkills(forceGitRootTurnDiffPaths(mergeGatewayConfig(overrides, this.gatewayConfig)));
         const {effectiveConfig, projects, permissionProfileMetadata} = await this.readWorkspaceConfig(projectPath, additionalDirectories);
         const configWithWorkspaceRoots = mergeSandboxWorkspaceWriteRoots({

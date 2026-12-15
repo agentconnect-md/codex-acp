@@ -47,6 +47,10 @@ A field an entry omits, and a profile with no entry, keep the defaults above. Ma
 
 ## Launcher-owned session profiles
 
-With launcher profiles configured, initialize advertises `_meta.codex.sessionPermissionProfiles: true` on ACP v1 and v2. A trusted client may supply `_meta.codex.permissionProfiles` on session new, load, resume, or fork. The value is a native Codex `permissions` table containing complete definitions for launcher-owned profile IDs from `CODEX_ACP_PERMISSION_PROFILE_CONFIG`; unknown IDs or malformed tables return invalid params. Null or absent metadata keeps the launch configuration.
+With launcher profiles configured, initialize advertises `_meta.codex.sessionPermissionProfiles: true` on ACP v1 and v2. Launcher profiles are those that `CODEX_CONFIG.permissions` defines, or the mode profiles of `CODEX_ACP_PERMISSION_PROFILE_CONFIG`. A trusted client may supply `_meta.codex.permissionProfiles` on session new, load, resume, or fork. The value is a native Codex `permissions` table containing complete definitions for launcher-owned profile IDs; unknown IDs or malformed tables return invalid params. Null or absent metadata keeps the launch configuration.
 
 These definitions are applied through thread config, without changing the process-wide profile catalog or mode mapping. The client must preserve the launcher's protected paths in every supplied definition. Codex retains the definitions for subsequent turns and mode changes. Clients reopening a session supply its definitions again; this also supports workspaces prepared after the adapter process started.
+
+## Skipped MCP servers
+
+With launcher profiles configured, and when the request passes MCP servers, the responses to ACP v1 session new, load and resume carry `_meta.codex.skippedMcpServers`: the requested MCP servers that the adapter left out because a Codex config layer already declares the name, so Codex runs its own definition instead. A client that trusts a server it passed itself can tell from this list which names it does not control. The list is empty when nothing was skipped; an adapter that predates the field omits it.

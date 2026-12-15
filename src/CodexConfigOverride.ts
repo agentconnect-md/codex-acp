@@ -95,13 +95,15 @@ function optionReader(layers: ConfigLayer[], effectiveConfig: ConfigReadResponse
 /** Project trust, hooks and permission profiles must be available to Codex before it reads workspace config or opens a thread. */
 export function prepareCodexStartupConfig(config?: JsonObject) {
     const appServerStartupArgs = ["app-server"];
-    if (!config) return {sessionConfig: config, appServerStartupArgs};
+    if (!config) return {sessionConfig: config, appServerStartupArgs, permissionProfileIds: []};
     const {hooks, projects, permissions, ...sessionConfig} = expandConfigTables(config, "projects", "permissions");
     if (hooks !== undefined) appServerStartupArgs.push(...configOverride("hooks", hooks));
     if (projects != null) appServerStartupArgs.push(...configOverride("projects", projects));
     // `permissionProfile/list` ignores thread config: profiles defined only there would never be offered as modes.
     if (permissions != null) appServerStartupArgs.push(...configOverride("permissions", permissions));
-    return {sessionConfig, appServerStartupArgs};
+    // The launcher owns these profiles, so a session may supply its own definition of one.
+    const permissionProfileIds = isRecord(permissions) ? Object.keys(permissions) : [];
+    return {sessionConfig, appServerStartupArgs, permissionProfileIds};
 }
 
 /** A Codex `-c key=value` override, the value written as TOML. */

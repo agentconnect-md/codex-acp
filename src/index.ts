@@ -100,7 +100,7 @@ function startAcpServer() {
 
     function createAgent(connection: AcpClientConnection | AcpV2Connection, toHttp: McpOverAcpToHttp): CodexAcpServer {
         const appServerClient = new CodexAppServerClient(codexProcessState.connection.connection);
-        const codexClient = new CodexAcpClient(appServerClient, sessionConfig, modelProvider, toHttp, permissionProfileConfig);        return new CodexAcpServer(
+        const codexClient = new CodexAcpClient(appServerClient, sessionConfig, modelProvider, toHttp, permissionProfileConfig, hookConfig.permissionProfileIds);        return new CodexAcpServer(
             connection,
             codexClient,
             defaultAuthRequest,

@@ -106,6 +106,7 @@ describe("Codex startup configuration", () => {
             appServerStartupArgs: ["app-server", "-c",
                 'projects={ "/work/app.v2" = { "trust_level" = "untrusted" }, "/work/other.v1" = { "trust_level" = "trusted" } }'],
             sessionConfig: {model: "gpt-5"},
+            permissionProfileIds: [],
         });
         expect(config.projects["/work/app.v2"].trust_level).toBe("trusted");
     });
@@ -121,6 +122,7 @@ describe("Codex startup configuration", () => {
             appServerStartupArgs: ["app-server", "-c",
                 'permissions={ "team" = { "extends" = ":workspace", "filesystem" = { "/work/app/.git" = "write", "/home/me/.ssh" = "deny" } } }'],
             sessionConfig: {model: "gpt-5", default_permissions: "team"},
+            permissionProfileIds: ["team"],
         });
         expect(config.permissions.team).toEqual({extends: ":workspace"});
     });
@@ -129,6 +131,7 @@ describe("Codex startup configuration", () => {
         expect(prepareCodexStartupConfig({model: "gpt-5"})).toEqual({
             sessionConfig: {model: "gpt-5"},
             appServerStartupArgs: ["app-server"],
+            permissionProfileIds: [],
         });
     });
 });
