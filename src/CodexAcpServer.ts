@@ -319,6 +319,8 @@ interface SessionOptionState {
     availableAgentModes: AgentMode[],
     permissionModeRevision?: number;
     fullAccessApprovedMcpServers?: string[];
+    /** Requested MCP servers left out because a Codex config layer already declares the name. */
+    skippedMcpServers?: string[];
     collaborationMode: ModeKind,
     speedTier: SpeedTier | null;
     currentModelSpeedTiers: ModelSpeedTiers;
@@ -1584,6 +1586,7 @@ export class CodexAcpServer {
             ...optionState,
             // Protected Full access accepts an MCP tool approval only for a server on this list.
             fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
+            skippedMcpServers: sessionMetadata.skippedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,
@@ -2135,6 +2138,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -2473,6 +2477,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -2947,6 +2952,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -4367,6 +4373,13 @@ export class CodexAcpServer {
         };
     }
 
+    /** Lets the launcher tell which of its MCP servers Codex runs from its own config instead. */
+    private sessionOpenMeta(sessionState: SessionState): {_meta?: {codex: {skippedMcpServers: string[]}}} {
+        // Like the session profiles, this goes only to the launcher that configured them.
+        if (!this.codexAcpClient.supportsSessionPermissionProfiles() || !sessionState.mcpServers?.length) return {};
+        return {_meta: {codex: {skippedMcpServers: sessionState.skippedMcpServers ?? []}}};
+    }
+
     /** Initial v2 configuration and commands for new, resumed, and forked sessions. */
     private createSessionSetupResponseV2(sessionState: SessionState): {
         configOptions?: Array<acpV2.SessionConfigOption>;
@@ -4604,6 +4617,7 @@ export class CodexAcpServer {
             sessionId: sessionId,
             ...optionState,
             fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
+            skippedMcpServers: sessionMetadata.skippedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,

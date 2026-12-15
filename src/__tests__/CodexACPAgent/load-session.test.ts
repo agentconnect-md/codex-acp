@@ -937,10 +937,16 @@ describe("CodexACPAgent - loadSession", () => {
         appServer.threadResume = vi.fn().mockResolvedValue(codexResponse("thread/resume"));
 
         await agent.initialize({protocolVersion: 1});
-        await agent.loadSession({
-            sessionId: thread.id, cwd: thread.cwd,
-            mcpServers: [{name: "broken-mcp", command: "npx", args: ["broken"], env: []}],
+        vi.spyOn(client, "supportsSessionPermissionProfiles").mockReturnValue(true);
+        appServer.configRead = vi.fn().mockResolvedValue({
+            config: {}, origins: {}, layers: [{name: {type: "user", file: "/home/test/.codex/config.toml"}, version: "1", config: {mcp_servers: {"codex-mcp": {url: "https://mcp.example.test"}}}}],
         });
+        const loaded = await agent.loadSession({
+            sessionId: thread.id, cwd: thread.cwd,
+            mcpServers: [{name: "broken-mcp", command: "npx", args: ["broken"], env: []},
+                {name: "codex-mcp", command: "npx", args: ["codex"], env: []}],
+        });
+        expect(loaded._meta).toEqual({codex: {skippedMcpServers: ["codex-mcp"]}});
         fixture.sendServerNotification({
             method: "mcpServer/startupStatus/updated",
             params: {threadId: thread.id, name: "broken-mcp", status: "failed", error: "boom"},

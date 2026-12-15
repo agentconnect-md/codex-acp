@@ -1,6 +1,6 @@
 # Permission profiles
 
-Codex permission profiles appear alongside the adapter's existing modes. Session setup reads every page of `permissionProfile/list` for the session's `cwd`. Only allowed, user-defined profiles are offered; built-in IDs starting with `:` and disallowed profiles are omitted.
+Codex permission profiles appear alongside the adapter's existing modes. Session setup reads every page of `permissionProfile/list` for the session's `cwd`. Only allowed, user-defined profiles are offered; built-in IDs starting with `:` and disallowed profiles are omitted. `permissionProfile/list` does not read thread config, so the adapter passes the `permissions` table of `CODEX_CONFIG` to the app-server at startup, and the profiles defined there are listed too.
 
 Each profile's mode ID is `permission-profile:<profile-id>`. Its name is the profile ID, and its description comes from Codex, falling back to `Use the <profile-id> Codex permission profile.` when absent.
 
@@ -32,12 +32,31 @@ Resume and fork send `cwd` and additional directories as `runtimeWorkspaceRoots`
 
 Until a mode is explicitly selected, prompts on a restored thread leave its profile, sandbox and approvals untouched. This preserves restrictions that the picker cannot express. Selecting a custom profile sends its ID as `turn/start.permissions`, without a legacy `sandboxPolicy`.
 
+The permission fields on thread responses and `turn/start` belong to Codex's experimental schema. The adapter declares these extensions separately because `npm run generate-types` generates the stable schema.
+
+## Approval settings
+
 Custom modes take `approval_policy` and `approvals_reviewer` from the effective, cwd-aware `config/read` response. Absent or null values default to `on-request` and `user`. The previous turn's approval overrides do not change these defaults. The existing built-in ACP modes keep their own approval and sandbox settings.
+
+A Codex permission profile has no approval settings of its own: Codex takes them from each turn request. To give profiles different ones, set `CODEX_ACP_PERMISSION_PROFILE_APPROVALS` to a JSON object keyed by profile ID. Each entry takes an optional `approvalPolicy` and `approvalsReviewer`, with the values of `turn/start`:
+
+```json
+{
+  "asks": {"approvalPolicy": "on-request", "approvalsReviewer": "user"},
+  "reviewed": {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review"}
+}
+```
+
+A field an entry omits, and a profile with no entry, keep the defaults above. Managed requirements are checked against the resulting values. An entry for a profile that is not listed has no effect. An unknown key or value stops the adapter at startup instead of falling back to the defaults.
 
 The profile and workspace-root fields belong to Codex's experimental schema. The adapter declares these extensions separately because `npm run generate-types` generates the stable schema.
 
 ## Launcher-owned session profiles
 
-With launcher profiles configured, initialize advertises `_meta.codex.sessionPermissionProfiles: true` on ACP v1 and v2. A trusted client may supply `_meta.codex.permissionProfiles` on session new, load, resume, or fork. The value is a native Codex `permissions` table containing complete definitions for launcher-owned profile IDs from `CODEX_ACP_PERMISSION_PROFILE_CONFIG`; unknown IDs or malformed tables return invalid params. Null or absent metadata keeps the launch configuration.
+With launcher profiles configured, initialize advertises `_meta.codex.sessionPermissionProfiles: true` on ACP v1 and v2. Launcher profiles are those that `CODEX_CONFIG.permissions` defines, or the mode profiles of `CODEX_ACP_PERMISSION_PROFILE_CONFIG`. A trusted client may supply `_meta.codex.permissionProfiles` on session new, load, resume, or fork. The value is a native Codex `permissions` table containing complete definitions for launcher-owned profile IDs; unknown IDs or malformed tables return invalid params. Null or absent metadata keeps the launch configuration.
 
 These definitions are applied through thread config, without changing the process-wide profile catalog or mode mapping. The client must preserve the launcher's protected paths in every supplied definition. Codex retains the definitions for subsequent turns and mode changes. Clients reopening a session supply its definitions again; this also supports workspaces prepared after the adapter process started.
+
+## Skipped MCP servers
+
+With launcher profiles configured, and when the request passes MCP servers, the responses to ACP v1 session new, load and resume carry `_meta.codex.skippedMcpServers`: the requested MCP servers that the adapter left out because a Codex config layer already declares the name, so Codex runs its own definition instead. A client that trusts a server it passed itself can tell from this list which names it does not control. The list is empty when nothing was skipped; an adapter that predates the field omits it.

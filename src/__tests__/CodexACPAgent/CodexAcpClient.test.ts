@@ -1445,11 +1445,13 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             skippedMcpServers: ["codex-mcp"],
         });
         vi.spyOn(codexAcpClient, "awaitMcpServerStartup").mockResolvedValue({ready: [], failed: [], cancelled: []});
+        vi.spyOn(codexAcpClient, "supportsSessionPermissionProfiles").mockReturnValue(true);
 
-        await codexAcpAgent.newSession({
+        const response = await codexAcpAgent.newSession({
             cwd: "/workspace",
             mcpServers: [{name: "codex-mcp", command: "npx", args: ["codex"], env: []}],
         });
+        expect(response._meta).toEqual({codex: {skippedMcpServers: ["codex-mcp"]}});
 
         await vi.waitFor(() => {
             const dump = mockFixture.getAcpConnectionDump([]);
