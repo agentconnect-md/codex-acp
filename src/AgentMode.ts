@@ -275,10 +275,17 @@ export class AgentMode {
         availableModes: AgentMode[],
         activePermissionProfileId?: string | null,
         restored?: RestoredPermissions,
+        launcherModeId?: string,
     ): {agentMode: AgentMode; restoredPermissions?: RestoredPermissions} {
         const predefinedAgentMode = process.env["INITIAL_AGENT_MODE"];
         const override = predefinedAgentMode && AgentMode.find(predefinedAgentMode, availableModes);
         if (override) return {agentMode: override};
+
+        if (launcherModeId) {
+            const agentMode = AgentMode.find(launcherModeId, availableModes);
+            if (!agentMode) throw RequestError.invalidRequest(undefined, "The launcher mode is unavailable.");
+            return {agentMode};
+        }
 
         if (!restored) {
             const profile = !predefinedAgentMode && activePermissionProfileId

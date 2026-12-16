@@ -889,7 +889,10 @@ export class CodexAcpClient {
             resolveForkTurn: resolveForkTurn ?? (async () => {
                 throw new Error("Forking at a session cursor needs a cursor resolver");
             }),
-        }, instructions, sourceMode);
+        }, instructions, sourceMode, sourceMode && this.permissionProfileConfig ? {
+            permissions: sourceMode.permissionProfileId ?? permissionProfileForMode(this.permissionProfileConfig, sourceMode.id),
+            approvalPolicy: this.approvalPolicyForMode(sourceMode),
+        } : undefined);
     }
 
     async loadSession(
@@ -1271,6 +1274,11 @@ export class CodexAcpClient {
             permissions: permissionProfileForMode(config, agentMode.id),
             runtimeWorkspaceRoots: sessionRoots(cwd, additionalDirectories),
         };
+    }
+
+    launcherModeId(profileId?: string | null): string | undefined {
+        if (!profileId || !this.permissionProfileConfig) return undefined;
+        return Object.entries(this.permissionProfileConfig.modeProfiles).find(([, id]) => id === profileId)?.[0];
     }
 
     isProtectedFullAccess(agentMode: AgentMode): boolean {

@@ -660,6 +660,9 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             approvalPolicy: "on-request",
             approvalsReviewer: "user",
         };
+        vi.spyOn(codexAppServerClient, "threadRead").mockResolvedValue({
+            thread: {...threadResponse.thread, status: {type: "notLoaded"}},
+        } as any);
         const threadStart = vi.spyOn(codexAppServerClient, "threadStart").mockResolvedValue(threadResponse as any);
         vi.spyOn(codexAppServerClient, "threadResume").mockResolvedValue(threadResponse as any);
         vi.spyOn(codexAppServerClient, "threadFork").mockResolvedValue(threadResponse as any);
@@ -2066,9 +2069,13 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             agentMode: AgentMode.AgentFullAccess,
             additionalDirectories: ["/workspace/extra"],
         }, TEST_PERMISSION_PROFILE_CONFIG);
-        const skillsRefresh = deferred<void>();
-        const skillsRootsSpy = vi.spyOn(mockFixture.getCodexAppServerClient(), "skillsExtraRootsSet")
-            .mockReturnValue(skillsRefresh.promise);
+        const dispatch = deferred<void>();
+        const client = mockFixture.getCodexAcpClient();
+        const sendPrompt = client.sendPrompt.bind(client);
+        const sendSpy = vi.spyOn(client, "sendPrompt").mockImplementation(async (...args) => {
+            await dispatch.promise;
+            return sendPrompt(...args);
+        });
         const settingsSpy = vi.spyOn(mockFixture.getCodexAppServerClient(), "threadSettingsUpdate")
             .mockResolvedValue(undefined);
         const agent = mockFixture.getCodexAcpAgent();
@@ -2079,9 +2086,9 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             sessionId: "session-id",
             prompt: [{type: "text", text: "Update the project"}],
         });
-        await vi.waitFor(() => expect(skillsRootsSpy).toHaveBeenCalled());
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
         await agent.setSessionMode({sessionId: "session-id", modeId: AgentMode.ReadOnly.id});
-        skillsRefresh.resolve();
+        dispatch.resolve();
 
         await expect(promptPromise).resolves.toMatchObject({stopReason: "cancelled"});
         expect(settingsSpy).toHaveBeenCalledWith(expect.objectContaining({approvalPolicy: "on-request"}));
