@@ -36,6 +36,7 @@ export async function forkSession(
     dependencies: SessionForkDependencies,
     instructions?: SessionInstructions,
     sourceMode?: AgentMode,
+    launcher?: {permissions: string; approvalPolicy: AgentMode["approvalPolicy"]},
 ): Promise<SessionMetadata> {
     const lastTurnId = await resolveForkTurnId(request, dependencies);
     const {config, skippedMcpServers, defaultPermissionProfileId: _defaultPermissionProfileId, ...permissionProfileMetadata} = await dependencies.createSessionConfig(
@@ -43,14 +44,15 @@ export async function forkSession(
         additionalDirectories,
         request.mcpServers ?? [],
     );
+    const profileId = launcher?.permissions ?? sourceMode?.codexProfileId;
     const response = await dependencies.codexClient.threadFork({
         excludeTurns: true,
         config,
         cwd: request.cwd,
         runtimeWorkspaceRoots: [request.cwd, ...additionalDirectories],
         ...(sourceMode && {
-            permissions: sourceMode.codexProfileId,
-            approvalPolicy: sourceMode.approvalPolicy,
+            permissions: profileId!,
+            approvalPolicy: launcher?.approvalPolicy ?? sourceMode.approvalPolicy,
             approvalsReviewer: sourceMode.approvalsReviewer,
         }),
         ...(lastTurnId !== undefined && {lastTurnId}),
@@ -67,7 +69,7 @@ export async function forkSession(
     try {
         // Codex can replace a disallowed profile with the destination workspace's default.
         const resolved = response.activePermissionProfile?.id;
-        if (sourceMode && (resolved ? resolved !== sourceMode.codexProfileId
+        if (sourceMode && (resolved ? resolved !== profileId
             : sourceMode === AgentMode.ReadOnly && response.sandbox?.type !== "readOnly")) {
             throw RequestError.invalidRequest(undefined, "Codex could not keep the source session's permissions on the fork.");
         }

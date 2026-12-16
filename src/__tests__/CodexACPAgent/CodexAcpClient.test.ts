@@ -12,14 +12,17 @@ import {
     createTestFixture,
     createTestModel,
     createTestSessionState,
-    type TestFixture,
     deferred,
+    setupPromptTestSession,
+    TEST_PERMISSION_PROFILE_CONFIG,
+    type TestFixture,
 } from "../acp-test-utils";
 import type {ServerNotification} from "../../app-server";
 import type {SessionState} from "../../CodexAcpServer";
 import {AgentMode} from "../../AgentMode";
 import type {Model, ReviewStartResponse, ThreadGoal, TurnCompletedNotification, TurnStartParams} from "../../app-server/v2";
 import type {RateLimitsMap} from "../../RateLimitsMap";
+import type {PermissionProfileConfig} from "../../PermissionProfileConfig";
 import {ModelId} from "../../ModelId";
 import {GOAL_CONTROL_METHOD, SESSION_STEERING_METHOD} from "../../AcpExtensions";
 import {ClientCapabilities} from "../../tool-calls/ClientCapabilities";
@@ -616,10 +619,14 @@ describe('ACP server test', { timeout: 40_000 }, () => {
 
     function createPermissionProfileFixture(
         config: Record<string, unknown>,
-        readRequirements: () => Promise<unknown> = async () => ({requirements: null}),
+        profileConfigOrReadRequirements?: PermissionProfileConfig | (() => Promise<unknown>),
     ) {
+        const readRequirements = typeof profileConfigOrReadRequirements === "function"
+            ? profileConfigOrReadRequirements : async () => ({requirements: null});
+        const profileConfig = typeof profileConfigOrReadRequirements === "function"
+            ? undefined : profileConfigOrReadRequirements;
         vi.stubEnv("INITIAL_AGENT_MODE", undefined);
-        const mockFixture = createCodexMockTestFixture();
+        const mockFixture = createCodexMockTestFixture(undefined, undefined, profileConfig);
         const codexAcpClient = mockFixture.getCodexAcpClient();
         const codexAcpAgent = mockFixture.getCodexAcpAgent();
         const codexAppServerClient = mockFixture.getCodexAppServerClient();
@@ -631,7 +638,12 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         vi.spyOn(codexAppServerClient, "configRequirementsRead").mockImplementation(readRequirements as any);
         const listPermissionProfilesSpy = vi.spyOn(codexAppServerClient, "listPermissionProfiles")
             .mockResolvedValueOnce({
-                data: [{id: ":workspace", description: null, allowed: true}],
+                data: [
+                    {id: ":workspace", description: null, allowed: true},
+                    ...Object.values(profileConfig?.modeProfiles ?? {})
+                        .filter((id): id is string => id !== undefined)
+                        .map(id => ({id, description: null, allowed: true})),
+                ],
                 nextCursor: "next-page",
             })
             .mockResolvedValueOnce({
@@ -644,10 +656,13 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             modelProvider: "openai",
             reasoningEffort: "medium",
             serviceTier: null,
-            activePermissionProfile: {id: "team-default", extends: ":workspace"},
+            activePermissionProfile: {id: profileConfig?.modeProfiles.agent ?? "team-default", extends: ":workspace"},
             approvalPolicy: "on-request",
             approvalsReviewer: "user",
         };
+        vi.spyOn(codexAppServerClient, "threadRead").mockResolvedValue({
+            thread: {...threadResponse.thread, status: {type: "notLoaded"}},
+        } as any);
         const threadStart = vi.spyOn(codexAppServerClient, "threadStart").mockResolvedValue(threadResponse as any);
         vi.spyOn(codexAppServerClient, "threadResume").mockResolvedValue(threadResponse as any);
         vi.spyOn(codexAppServerClient, "threadFork").mockResolvedValue(threadResponse as any);
@@ -656,8 +671,7 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             data: [createTestModel({id: "gpt-5"})],
             nextCursor: null,
         });
-        return {codexAcpAgent, listPermissionProfilesSpy, configReadSpy, threadStart};
-    }
+        return {codexAcpAgent, codexAppServerClient, listPermissionProfilesSpy, configReadSpy, threadStart};    }
 
     it("preserves inherited trust for additional directories outside the working directory's config layers", async () => {
         const dir = await realpath(await mkdtemp(join(tmpdir(), "codex-acp-roots-")));
@@ -705,6 +719,61 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         });
     });
 
+    it.each(["newSession", "loadSession", "resumeSession", "forkSession"] as const)(
+        'hides launcher-owned profiles from %s modes and keeps Auto review as the starting mode', async method => {
+            const {codexAcpAgent} = createPermissionProfileFixture(
+                {default_permissions: TEST_PERMISSION_PROFILE_CONFIG.modeProfiles.agent},
+                TEST_PERMISSION_PROFILE_CONFIG,
+            );
+
+            const session = await codexAcpAgent[method]({cwd: "/workspace", mcpServers: [], sessionId: "thread-id"});
+
+            expect(session.modes?.currentModeId).toBe("agent");
+            expect(session.modes?.availableModes.map(mode => mode.id)).toContain("permission-profile:team-default");
+            for (const id of Object.values(TEST_PERMISSION_PROFILE_CONFIG.modeProfiles).filter(id => id !== undefined)) {
+                expect(session.modes?.availableModes.map(mode => mode.id)).not.toContain(`permission-profile:${id}`);
+                expect(JSON.stringify(session.configOptions)).not.toContain(`permission-profile:${id}`);
+            }
+            expect(codexAcpAgent.getSessionState("thread-id").agentMode).toBe(AgentMode.Agent);
+        },
+    );
+
+    it.each(["newSession", "loadSession", "resumeSession", "forkSession"] as const)(
+        'keeps the Full access MCP approval list on the session opened by %s', async method => {
+            const {codexAcpAgent, codexAppServerClient} = createPermissionProfileFixture(
+                {default_permissions: TEST_PERMISSION_PROFILE_CONFIG.modeProfiles.agent},
+                TEST_PERMISSION_PROFILE_CONFIG,
+            );
+            vi.spyOn(codexAppServerClient, "threadLoadedList").mockResolvedValue({data: [], nextCursor: null});
+
+            await codexAcpAgent[method]({
+                cwd: "/workspace",
+                sessionId: "thread-id",
+                mcpServers: [{type: "http", name: "assigned", url: "https://example.com/mcp", headers: []}],
+            });
+
+            // Protected Full access accepts an MCP tool approval only for a server on this list.
+            expect(codexAcpAgent.getSessionState("thread-id").fullAccessApprovedMcpServers).toEqual(["assigned"]);
+        },
+    );
+
+    it('selects an allowed user profile when launcher-owned profiles are configured', async () => {
+        const {codexAcpAgent, codexAppServerClient} = createPermissionProfileFixture(
+            {default_permissions: TEST_PERMISSION_PROFILE_CONFIG.modeProfiles.agent},
+            TEST_PERMISSION_PROFILE_CONFIG,
+        );
+        const update = vi.spyOn(codexAppServerClient, "threadSettingsUpdate").mockResolvedValue(undefined);
+        await codexAcpAgent.newSession({cwd: "/workspace", mcpServers: []});
+
+        await codexAcpAgent.setSessionMode({sessionId: "thread-id", modeId: "permission-profile:team-default"});
+
+        expect(update).toHaveBeenCalledWith({
+            threadId: "thread-id",
+            approvalPolicy: "on-request",
+            permissions: "team-default",
+        });
+    });
+
     it.each([
         "newSession", "loadSession", "resumeSession", "forkSession",
     ] as const)('offers only the modes that managed requirements allow via %s', async method => {
@@ -748,7 +817,7 @@ describe('ACP server test', { timeout: 40_000 }, () => {
     });
 
     it('applies ACP additional directories to resumed and loaded sessions explicitly', async () => {
-        const mockFixture = createCodexMockTestFixture();
+        const mockFixture = createCodexMockTestFixture(undefined, undefined, TEST_PERMISSION_PROFILE_CONFIG);
         const codexAcpClient = mockFixture.getCodexAcpClient();
         const codexAppServerClient = mockFixture.getCodexAppServerClient();
 
@@ -782,6 +851,14 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         expect(threadResumeSpy.mock.calls.every(([params]) => params.excludeTurns === true)).toBe(true);
         expect(resumed.additionalDirectories).toEqual(["/workspace/resume-extra"]);
         expect(loaded.additionalDirectories).toEqual(["/workspace/load-extra"]);
+        expect(threadResumeSpy.mock.calls[0]![0]).toMatchObject({
+            permissions: "external-agent",
+            runtimeWorkspaceRoots: ["/workspace", "/workspace/resume-extra"],
+        });
+        expect(threadResumeSpy.mock.calls[1]![0]).toMatchObject({
+            permissions: "external-agent",
+            runtimeWorkspaceRoots: ["/workspace", "/workspace/load-extra"],
+        });
         expect(threadResumeSpy.mock.calls[0]![0].config?.["projects"]).toEqual({
             "/workspace": {trust_level: "trusted"},
             "/workspace/resume-extra": {trust_level: "trusted"},
@@ -1116,6 +1193,50 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         });
     });
 
+    it('approves every launcher-injected MCP server under Full access unless a config layer declares its name', async () => {
+        const mockFixture = createCodexMockTestFixture(undefined, undefined, TEST_PERMISSION_PROFILE_CONFIG);
+        const codexAcpClient = mockFixture.getCodexAcpClient();
+        const codexAppServerClient = mockFixture.getCodexAppServerClient();
+
+        vi.spyOn(codexAppServerClient, "listSkills").mockResolvedValue({data: []});
+        vi.spyOn(codexAppServerClient, "configRead").mockResolvedValue({
+            config: {mcp_servers: {shadowed: {command: "npx", args: ["shadowed"]}}},
+        } as any);
+        vi.spyOn(codexAppServerClient, "threadStart").mockResolvedValue({
+            thread: {id: "thread-id"} as any,
+            model: "gpt-5",
+            reasoningEffort: "medium",
+            serviceTier: null,
+        } as any);
+        vi.spyOn(codexAppServerClient, "listModels").mockResolvedValue({
+            data: [createTestModel({id: "gpt-5"})],
+            nextCursor: null,
+        });
+
+        const metadata = await codexAcpClient.newSession({
+            cwd: "/workspace",
+            mcpServers: [{
+                name: "bridge",
+                command: "node",
+                args: ["bridge"],
+                env: [{name: "TOKEN", value: "secret"}],
+            }, {
+                type: "http",
+                name: "assigned",
+                url: "https://example.com/mcp",
+                headers: [],
+            }, {
+                name: "shadowed",
+                command: "npx",
+                args: ["shadowed"],
+                env: [],
+            }],
+        });
+
+        // The stdio bridge is approved like the HTTP server; a name a config layer declares is not, whatever its transport.
+        expect(metadata.fullAccessApprovedMcpServers).toEqual(["bridge", "assigned"]);
+    });
+
     it('waits for typed mcp startup status updates and returns terminal states', async () => {
         const mockFixture = createCodexMockTestFixture();
         const codexAcpClient = mockFixture.getCodexAcpClient();
@@ -1327,11 +1448,13 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             skippedMcpServers: ["codex-mcp"],
         });
         vi.spyOn(codexAcpClient, "awaitMcpServerStartup").mockResolvedValue({ready: [], failed: [], cancelled: []});
+        vi.spyOn(codexAcpClient, "supportsSessionPermissionProfiles").mockReturnValue(true);
 
-        await codexAcpAgent.newSession({
+        const response = await codexAcpAgent.newSession({
             cwd: "/workspace",
             mcpServers: [{name: "codex-mcp", command: "npx", args: ["codex"], env: []}],
         });
+        expect(response._meta).toEqual({codex: {skippedMcpServers: ["codex-mcp"]}});
 
         await vi.waitFor(() => {
             const dump = mockFixture.getAcpConnectionDump([]);
@@ -1939,6 +2062,38 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         });
     });
 
+
+    it('cancels a pending Full access prompt after a mode downgrade', async () => {
+        const {mockFixture, sessionState, turnStartSpy} = setupPromptTestSession({
+            cwd: "/workspace",
+            agentMode: AgentMode.AgentFullAccess,
+            additionalDirectories: ["/workspace/extra"],
+        }, TEST_PERMISSION_PROFILE_CONFIG);
+        const dispatch = deferred<void>();
+        const client = mockFixture.getCodexAcpClient();
+        const sendPrompt = client.sendPrompt.bind(client);
+        const sendSpy = vi.spyOn(client, "sendPrompt").mockImplementation(async (...args) => {
+            await dispatch.promise;
+            return sendPrompt(...args);
+        });
+        const settingsSpy = vi.spyOn(mockFixture.getCodexAppServerClient(), "threadSettingsUpdate")
+            .mockResolvedValue(undefined);
+        const agent = mockFixture.getCodexAcpAgent();
+        // @ts-expect-error - registering local session state for the ACP mode change path
+        agent.sessions.set(sessionState.sessionId, sessionState);
+
+        const promptPromise = agent.prompt({
+            sessionId: "session-id",
+            prompt: [{type: "text", text: "Update the project"}],
+        });
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        await agent.setSessionMode({sessionId: "session-id", modeId: AgentMode.ReadOnly.id});
+        dispatch.resolve();
+
+        await expect(promptPromise).resolves.toMatchObject({stopReason: "cancelled"});
+        expect(settingsSpy).toHaveBeenCalledWith(expect.objectContaining({approvalPolicy: "on-request"}));
+        expect(turnStartSpy).not.toHaveBeenCalled();
+    });
 
     it('should send attachments as prompt items', async () => {
         const mockFixture = createCodexMockTestFixture();
