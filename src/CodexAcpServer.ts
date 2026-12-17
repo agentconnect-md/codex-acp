@@ -46,6 +46,7 @@ import {
 } from "./CodexThreadErrors";
 import {requiresLogout} from "./CodexErrorExplanations";
 import {type CodexConnection} from "./CodexJsonRpcConnection";
+import type {PermissionProfileConfig} from "./PermissionProfileConfig";
 import {AppServerRecovery, recoveryLimitsFromEnv} from "./app-server-recovery/AppServerRecovery";
 import {
     CODEX_PROCESS_EXITED_ERROR_CODE,
@@ -307,6 +308,10 @@ interface SessionOptionState extends AgentModeSelection {
     supportedReasoningEfforts: Array<ReasoningEffortOption>,
     supportedInputModalities: Array<InputModality>,
     availableAgentModes: AgentMode[],
+    permissionModeRevision?: number;
+    fullAccessApprovedMcpServers?: string[];
+    /** Requested MCP servers left out because a Codex config layer already declares the name. */
+    skippedMcpServers?: string[];
     collaborationMode: ModeKind,
     speedTier: SpeedTier | null;
     currentModelSpeedTiers: ModelSpeedTiers;
@@ -569,6 +574,8 @@ export interface CodexProcessState {
     /** The provider routing of the next app-server; see `CodexAcpClient.providerStartupConfig`. */
     providerStartupConfig?: ProviderStartupConfig;
     modelProvider: string | undefined;
+    env?: NodeJS.ProcessEnv | undefined;
+    permissionProfileConfig?: PermissionProfileConfig | undefined;
     stderr: string;
     stderrProcess?: CodexConnection["process"];
     /** Owns the app-server child; created by `index.ts`, or by the server for a state without one. */
@@ -1116,6 +1123,7 @@ export class CodexAcpServer {
                 ...this.sessionIndex.agentCapabilities(),
             ];
         return {
+            ...(this.codexAcpClient.supportsSessionPermissionProfiles() ? {codex: {sessionPermissionProfiles: true}} : {}),
             steering: {
                 supported: true,
             },
@@ -1570,6 +1578,9 @@ export class CodexAcpServer {
         const sessionState: SessionState = {
             sessionId: sessionId,
             ...optionState,
+            // Protected Full access accepts an MCP tool approval only for a server on this list.
+            fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
+            skippedMcpServers: sessionMetadata.skippedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,
@@ -2124,6 +2135,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -2462,6 +2474,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -2936,6 +2949,7 @@ export class CodexAcpServer {
             models: modelState,
             modes: modeState,
             ...this.createSessionConfigOptionsResponse(this.getSessionState(sessionId)),
+            ...this.sessionOpenMeta(this.getSessionState(sessionId)),
         };
     }
 
@@ -3235,6 +3249,7 @@ export class CodexAcpServer {
                     let resumed: SessionMetadata | null = null;
                     const resume = async (onSubscribed?: () => void) => {
                         resumed = await replacement.resumeSession(request, onSubscribed, {instructions: session.instructions});
+                        session.fullAccessApprovedMcpServers = resumed.fullAccessApprovedMcpServers ?? [];
                         return resumed;
                     };
                     await (this.recovery?.resumeForReplacement(session, replacementGeneration, replacement, resume) ?? resume());
@@ -3409,6 +3424,7 @@ export class CodexAcpServer {
                 }, onSubscribed, {instructions: session.instructions});
                 // A session the provider restart failed to resume gets the models of the routing here.
                 await this.applySessionModels(session, client, metadata.models);
+                session.fullAccessApprovedMcpServers = metadata.fullAccessApprovedMcpServers ?? [];
                 return {collaborationMode: metadata.collaborationMode};
             },
             applyCollaborationMode: (session, client) =>
@@ -3715,6 +3731,14 @@ export class CodexAcpServer {
         if (params.configId === COLLABORATION_MODE_CONFIG_ID) {
             return this.applyCollaborationModeChange(sessionState, this.stringConfigValue(params));
         }
+        if (params.configId === MODE_CONFIG_ID) {
+            const newMode = AgentMode.find(this.stringConfigValue(params), sessionState.availableAgentModes);
+            if (!newMode) throw RequestError.invalidParams();
+            sessionState.permissionModeRevision = (sessionState.permissionModeRevision ?? 0) + 1;
+            return this.codexAcpClient.setAgentMode(sessionState.sessionId, newMode).then(() => {
+                this.changeLocalConfigOption(sessionState, params);
+            });
+        }
         this.changeLocalConfigOption(sessionState, params);
     }
 
@@ -3768,9 +3792,7 @@ export class CodexAcpServer {
 
     private applyModeChange(sessionState: SessionOptionState, value: string): void {
         const newMode = AgentMode.find(value, sessionState.availableAgentModes);
-        if (!newMode) {
-            throw RequestError.invalidParams();
-        }
+        if (!newMode) throw RequestError.invalidParams();
         sessionState.agentMode = newMode;
         delete sessionState.restoredPermissions;
     }
@@ -4264,7 +4286,8 @@ export class CodexAcpServer {
             availableModels: metadata.models,
             supportedReasoningEfforts: model?.supportedReasoningEfforts ?? [],
             supportedInputModalities: model?.inputModalities ?? ["text", "image"],
-            ...AgentMode.initialSelection(availableAgentModes, metadata.activePermissionProfileId, metadata.restoredPermissions),
+            ...AgentMode.initialSelection(availableAgentModes, metadata.activePermissionProfileId, metadata.restoredPermissions,
+                this.codexAcpClient.launcherModeId(metadata.activePermissionProfileId)),
             availableAgentModes,
             collaborationMode: metadata.collaborationMode,
             speedTier: speedTierFromServiceTier(metadata.currentServiceTier),
@@ -4345,6 +4368,13 @@ export class CodexAcpServer {
         return {
             configOptions: this.createSessionConfigOptions(sessionState),
         };
+    }
+
+    /** Lets the launcher tell which of its MCP servers Codex runs from its own config instead. */
+    private sessionOpenMeta(sessionState: SessionState): {_meta?: {codex: {skippedMcpServers: string[]}}} {
+        // Like the session profiles, this goes only to the launcher that configured them.
+        if (!this.codexAcpClient.supportsSessionPermissionProfiles() || !sessionState.mcpServers?.length) return {};
+        return {_meta: {codex: {skippedMcpServers: sessionState.skippedMcpServers ?? []}}};
     }
 
     /** Initial v2 configuration and commands for new, resumed, and forked sessions. */
@@ -4553,6 +4583,8 @@ export class CodexAcpServer {
         const sessionState: SessionState = {
             sessionId: sessionId,
             ...optionState,
+            fullAccessApprovedMcpServers: sessionMetadata.fullAccessApprovedMcpServers ?? [],
+            skippedMcpServers: sessionMetadata.skippedMcpServers ?? [],
             currentTurnId: null,
             interruptTurnId: null,
             codexReportedRunningTurnId: null,
@@ -6099,11 +6131,18 @@ export class CodexAcpServer {
             const permissionLifecycle = this.permissionLifecycleContext(sessionState);
             const permissionContext = permissionLifecycle.beginPrompt();
             const toolCallRenderer = new AcpToolCallRenderer(this.capabilities);
+            let promptAgentMode: AgentMode | undefined;
+            let permissionModeRevision: number | undefined;
+            const approvedServers = new Set(sessionState.fullAccessApprovedMcpServers);
+            const noApprovedServers = new Set<string>();
+            let mcpApprovalTurnId: string | null = null;
+            const isProtectedFullAccess = () => this.codexAcpClient.isProtectedFullAccess(promptAgentMode ?? sessionState.agentMode);
             const approvalHandler = new CodexApprovalHandler(
                 interactionConnection,
                 permissionContext,
                 activePrompt.interactionSignal,
                 toolCallRenderer,
+                isProtectedFullAccess,
             );
             const elicitationHandler = new CodexElicitationHandler(
                 interactionConnection,
@@ -6111,6 +6150,13 @@ export class CodexAcpServer {
                 this.clientCapabilities,
                 activePrompt.interactionSignal,
                 toolCallRenderer,
+                request => {
+                    if (!isProtectedFullAccess()) return undefined;
+                    return mcpApprovalTurnId !== null && request.turnId === mcpApprovalTurnId
+                        && sessionState.agentMode.kind === "full_access"
+                        && sessionState.permissionModeRevision === permissionModeRevision
+                        ? approvedServers : noApprovedServers;
+                },
             );
             const observeInteraction = async (event: ServerNotification): Promise<void> => {
                 const threadId = (event.params as {threadId?: unknown}).threadId;
@@ -6280,6 +6326,8 @@ export class CodexAcpServer {
                 throw RequestError.invalidRequest("The current model does not support image input");
             }
             const agentMode = AgentMode.selected(sessionState);
+            promptAgentMode = sessionState.agentMode;
+            permissionModeRevision = sessionState.permissionModeRevision;
             const serviceTier = resolveServiceTier(sessionState.speedTier, sessionState.currentModelSpeedTiers);
             this.beginPromptTokenUsage(sessionState);
             ensurePendingTurnStart();
@@ -6297,6 +6345,7 @@ export class CodexAcpServer {
                     sessionState.cwd,
                     sessionState.additionalDirectories,
                     (turnId) => {
+                        mcpApprovalTurnId = turnId;
                         const turn = {threadId: params.sessionId, turnId};
                         activePrompt.currentTurn = turn;
                         // A turn the prompt joined as a steer starts nothing, so it has no cursor.
@@ -6321,7 +6370,8 @@ export class CodexAcpServer {
                         }
                         onTurnStarted?.();
                     },
-                    () => this.promptShouldStop(params.sessionId, activePrompt),
+                    () => this.promptShouldStop(params.sessionId, activePrompt)
+                        || sessionState.permissionModeRevision !== permissionModeRevision,
                     insertion?.clientUserMessageId,
                     activePrompt.interactionSignal,
                 ));
@@ -6401,6 +6451,7 @@ export class CodexAcpServer {
                             sessionState.cwd,
                             sessionState.additionalDirectories,
                             (turnId) => {
+                                mcpApprovalTurnId = turnId;
                                 const turn = {threadId: params.sessionId, turnId};
                                 activePrompt.currentTurn = turn;
                                 sessionState.hasTurn = true;
@@ -6414,7 +6465,8 @@ export class CodexAcpServer {
                                 recoverableSessionFailure = sessionState.sessionFailure;
                                 promptNotificationsActive = true;
                             },
-                            () => this.promptShouldStop(params.sessionId, activePrompt),
+                            () => this.promptShouldStop(params.sessionId, activePrompt)
+                                || sessionState.permissionModeRevision !== permissionModeRevision,
                             implementationClientUserMessageId,
                             activePrompt.interactionSignal,
                         ),
