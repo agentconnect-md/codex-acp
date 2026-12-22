@@ -6,15 +6,43 @@ Set `CODEX_PATH` to run a different Codex binary; versions other than the one sp
 - `CODEX_API_KEY` - API key used when the API-key auth method is selected. Takes precedence over `OPENAI_API_KEY`.
 - `OPENAI_API_KEY` - fallback API key used when the API-key auth method is selected.
 - `CODEX_PATH` - run a specific Codex executable instead of the bundled package dependency.
-- `CODEX_CONFIG` - JSON object merged into the Codex session config. The adapter passes `projects` and `hooks` to the app-server at startup so workspace discovery can use the configured trust decisions and AIR can review hooks. Codex reports invalid project trust levels and malformed hooks through `initialize`.
+- `CODEX_CONFIG` - JSON object merged into the Codex session config. The adapter passes `projects`, `hooks` and `permissions` to the app-server at startup so workspace discovery can use the configured trust decisions, AIR can review hooks, and the permission profiles defined here are offered as modes. Codex reports invalid project trust levels and malformed hooks through `initialize`.
 - `MODEL_PROVIDER` - model provider to pass to Codex for new sessions.
 - `DEFAULT_AUTH_REQUEST` - ACP auth request JSON used when Codex requires authentication.
 - `INITIAL_AGENT_MODE` - initial mode id: `read-only`, `workspace-write`, `agent`, `agent-full-access`, or `permission-profile:<profile-id>`. See [permissions](docs/permissions.md).
+- `CODEX_ACP_PERMISSION_PROFILE_APPROVALS` - JSON object keyed by permission profile ID that sets the approval policy and reviewer of that profile's mode. See [approval settings of a profile](docs/permissions.md#approval-settings).
 - `NO_BROWSER` - hide browser-based ChatGPT auth when set.
 - `APP_SERVER_LOGS` - directory for adapter logs.
 - `CODEX_ACP_APP_SERVER_CRASH_LIMIT` - how many crashes of the Codex app-server in the crash window stop its automatic restart (default `5`).
 - `CODEX_ACP_APP_SERVER_CRASH_WINDOW_MS` - the crash window in milliseconds (default `300000`, 5 minutes).
 - `CODEX_ACP_PROMPT_SUGGESTIONS` - set to `false` to turn off the predicted follow-up prompt for AIR. It costs one extra model call per turn on the session's model, mostly from cached context.
+
+### External permission profiles
+
+A trusted runtime launcher may set `CODEX_ACP_PERMISSION_PROFILE_CONFIG` to a JSON
+object containing `configOverrides` for the long-lived Codex app-server and a
+`modeProfiles` mapping for the `read-only`, `agent`, and `agent-full-access` ACP
+modes. `workspace-write` may select its own profile; otherwise it uses `agent`'s
+workspace profile. The adapter treats profile definitions as opaque operator policy.
+
+When configured, codex-acp selects the matching profile on thread start, resume,
+and mode changes, preserves ACP additional workspace roots, and omits the legacy
+per-turn `sandboxPolicy` that would otherwise override the selected profile. The
+launch variable is removed from the Codex child environment after it is parsed.
+Malformed or incomplete mappings fail startup instead of falling back to legacy
+sandbox behavior.
+
+With external profiles, Full access accepts native tool approvals once for MCP
+servers injected by ACP during the current prompt, on any transport; changing mode
+revokes this. Only the launcher can inject a server, and a name that any Codex
+config layer or the adapter's own config also declares is never approved, so
+session config cannot borrow a launcher-injected name. All granular approval
+categories, including server-origin elicitations, stay disabled. Other modes
+retain their normal approval options. Native MCP settings and explicit per-tool
+approval rules receive no automatic approval. Child turns and already-loaded
+resumes are excluded because their effective policy or configuration cannot be
+verified; cold resumes apply the supplied config. Native hooks report
+`permission_mode: default` for this granular policy.
 
 ### Quick start
 
