@@ -1,7 +1,11 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import {createCodexMockTestFixture, createTestModel} from "../acp-test-utils";
-import {AgentMode, MODE_CONFIG_ID, type ModeConfig, type ModeRequirements} from "../../AgentMode";
+import {
+    createCodexMockTestFixture,
+    createTestModel,
+    TEST_PERMISSION_PROFILE_CONFIG,
+} from "../acp-test-utils";
+import {AgentMode, MODE_CONFIG_ID, PERMISSION_PROFILE_APPROVALS_ENV, type ModeConfig, type ModeRequirements} from "../../AgentMode";
 import {
     MODEL_CONFIG_ID,
     REASONING_EFFORT_CONFIG_ID,
@@ -12,6 +16,7 @@ import {
     COLLABORATION_MODE_CONFIG_ID,
     PLAN_COLLABORATION_MODE,
 } from "../../CollaborationModeConfig";
+import type {PermissionProfileConfig} from "../../PermissionProfileConfig";
 
 const lowEffort: ReasoningEffortOption = {reasoningEffort: "low", description: "Fast"};
 const mediumEffort: ReasoningEffortOption = {reasoningEffort: "medium", description: "Balanced"};
@@ -40,12 +45,13 @@ function buildModels(): {fast: Model; slow: Model} {
 async function createSession(
     currentModelId: string,
     availableModels: Array<Model>,
-    {clientCapabilities, ...permissions}: ModeConfig & {
+    {clientCapabilities, permissionProfileConfig, ...permissions}: ModeConfig & {
         clientCapabilities?: acp.ClientCapabilities;
         activePermissionProfileId?: string | null;
+        permissionProfileConfig?: PermissionProfileConfig;
     } = {},
 ) {
-    const fixture = createCodexMockTestFixture();
+    const fixture = createCodexMockTestFixture(undefined, undefined, permissionProfileConfig);
     const codexAcpAgent = fixture.getCodexAcpAgent();
     const codexAcpClient = fixture.getCodexAcpClient();
 
@@ -260,6 +266,46 @@ describe("Session config options", () => {
         expect(codexAcpAgent.getSessionState("session-id").agentMode.permissionProfileId).toBe("team-fallback");
     });
 
+    it("gives a profile mode the approval settings set for its profile, checked against managed requirements", async () => {
+        vi.stubEnv(PERMISSION_PROFILE_APPROVALS_ENV, JSON.stringify({
+            asks: {approvalPolicy: "on-request", approvalsReviewer: "user"},
+            reviewed: {approvalsReviewer: "auto_review"},
+            unlisted: {approvalPolicy: "untrusted"},
+        }));
+        const {fast} = buildModels();
+        const permissionProfiles = ["asks", "reviewed", "plain"].map(id => ({id, description: null, allowed: true}));
+        const profileModes = (agent: Awaited<ReturnType<typeof createSession>>["codexAcpAgent"]) =>
+            agent.getSessionState("session-id").availableAgentModes
+                .filter(mode => mode.permissionProfileId !== null)
+                .map(({permissionProfileId, approvalPolicy, approvalsReviewer}) => ({permissionProfileId, approvalPolicy, approvalsReviewer}));
+
+        const {codexAcpAgent} = await createSession("fast-model[medium]", [fast], {permissionProfiles, approvalPolicy: "never"});
+        expect(profileModes(codexAcpAgent)).toEqual([
+            {permissionProfileId: "asks", approvalPolicy: "on-request", approvalsReviewer: "user"},
+            {permissionProfileId: "reviewed", approvalPolicy: "never", approvalsReviewer: "auto_review"},
+            {permissionProfileId: "plain", approvalPolicy: "never", approvalsReviewer: "user"},
+        ]);
+
+        const restricted = await createSession("fast-model[medium]", [fast], {
+            permissionProfiles,
+            approvalPolicy: "never",
+            modeRequirements: {allowedApprovalsReviewers: ["user"]},
+        });
+        expect(profileModes(restricted.codexAcpAgent).map(mode => mode.permissionProfileId)).toEqual(["asks", "plain"]);
+    });
+
+    it.each([
+        {problem: "malformed JSON", value: "{"},
+        {problem: "a misspelled key", value: JSON.stringify({team: {approval_policy: "never"}})},
+        {problem: "an unknown reviewer", value: JSON.stringify({team: {approvalsReviewer: "someone"}})},
+    ])("refuses the session when the profile approval settings have $problem", async ({value}) => {
+        vi.stubEnv(PERMISSION_PROFILE_APPROVALS_ENV, value);
+        const {fast} = buildModels();
+        await expect(createSession("fast-model[medium]", [fast], {
+            permissionProfiles: [{id: "team", description: null, allowed: true}],
+        })).rejects.toThrow(PERMISSION_PROFILE_APPROVALS_ENV);
+    });
+
     it.each([null, ":read-only", ":workspace", ":danger-full-access", "missing", "blocked"])(
         "keeps the default mode when the active profile is unavailable or built-in: %s",
         async activePermissionProfileId => {
@@ -361,6 +407,30 @@ describe("Session config options", () => {
             "slow-model[medium]",
         ]);
         expect(response.models?.currentModelId).toBe("fast-model[medium]");
+    });
+
+    it("changes the agent mode via setSessionConfigOption", async () => {
+        const {fast} = buildModels();
+        const {codexAcpAgent, codexAcpClient} = await createSession(
+            "fast-model[medium]", [fast], {permissionProfileConfig: TEST_PERMISSION_PROFILE_CONFIG},
+        );
+        const update = vi.spyOn((codexAcpClient as any).codexClient, "threadSettingsUpdate").mockResolvedValue(undefined);
+
+        const result = await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id",
+            configId: MODE_CONFIG_ID,
+            value: AgentMode.ReadOnly.id,
+        });
+
+        expect(codexAcpAgent.getSessionState("session-id").agentMode).toBe(AgentMode.ReadOnly);
+        expect(update).toHaveBeenCalledWith({
+            threadId: "session-id",
+            approvalPolicy: "on-request",
+            approvalsReviewer: "user",
+            permissions: "external-read-only",
+        });
+        const modeOption = result.configOptions?.find(o => o.id === MODE_CONFIG_ID);
+        expect((modeOption as any).currentValue).toBe(AgentMode.ReadOnly.id);
     });
 
     it("changes to a custom permission profile via setSessionConfigOption", async () => {
