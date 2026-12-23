@@ -41,6 +41,7 @@ export type SessionMetadata = SessionOptionMetadata & {
     ephemeral?: boolean,
     rewindable?: boolean,
     rolloutPath?: string | null,
+    fullAccessApprovedMcpServers?: string[],
 }
 
 export type SessionMetadataWithThread = SessionMetadata & {
