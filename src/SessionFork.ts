@@ -30,21 +30,23 @@ export async function forkSession(
     dependencies: SessionForkDependencies,
     instructions?: SessionInstructions,
     sourceMode?: AgentMode,
+    launcher?: {permissions: string; approvalPolicy: AgentMode["approvalPolicy"]},
 ): Promise<SessionMetadata> {
     const lastTurnId = await resolveForkTurnId(request, dependencies);
     const {config, runtimeWorkspaceRoots, defaultPermissionProfileId: _defaultPermissionProfileId, ...metadata} =
         await dependencies.createSessionConfig();
+    const profileId = launcher?.permissions ?? sourceMode?.codexProfileId;
     const response = await dependencies.codexClient.threadFork({
         excludeTurns: true,
         config,
         cwd: request.cwd,
         runtimeWorkspaceRoots,
-        ...(sourceMode?.codexProfileId && {
+        ...(sourceMode && profileId && {
             // The :workspace profile ignores the workspace's sandbox_workspace_write settings. See docs/permissions.md.
-            ...(sourceMode.sandboxMode === "workspace-write" && metadata.workspaceWritePolicy
+            ...(!launcher && sourceMode.sandboxMode === "workspace-write" && metadata.workspaceWritePolicy
                 ? {sandbox: sourceMode.sandboxMode}
-                : {permissions: sourceMode.codexProfileId}),
-            approvalPolicy: sourceMode.approvalPolicy,
+                : {permissions: profileId}),
+            approvalPolicy: launcher?.approvalPolicy ?? sourceMode.approvalPolicy,
             approvalsReviewer: sourceMode.approvalsReviewer,
         }),
         ...(lastTurnId !== undefined && {lastTurnId}),
@@ -63,7 +65,7 @@ export async function forkSession(
         if (sourceMode === AgentMode.ExternalSandbox) {
             // thread/fork accepts a profile or sandbox mode. External isolation is only available as a policy.
             await dependencies.codexClient.threadSettingsUpdate({threadId: response.thread.id, ...sourceMode.permissionSettings});
-        } else if (sourceMode && (resolved ? resolved !== sourceMode.codexProfileId
+        } else if (sourceMode && (resolved ? resolved !== profileId
             : sourceMode === AgentMode.ReadOnly && response.sandbox?.type !== "readOnly")) {
             // Codex can replace a disallowed profile with the destination workspace's default.
             throw RequestError.invalidRequest(undefined, "Codex could not keep the source session's permissions on the fork.");

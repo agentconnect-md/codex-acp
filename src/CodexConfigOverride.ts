@@ -92,14 +92,22 @@ function optionReader(layers: ConfigLayer[], effectiveConfig: ConfigReadResponse
     };
 }
 
-/** Project trust and hooks must be available to Codex before it reads workspace config or opens a thread. */
+/** Project trust, hooks and permission profiles must be available to Codex before it reads workspace config or opens a thread. */
 export function prepareCodexStartupConfig(config?: JsonObject) {
     const appServerStartupArgs = ["app-server"];
-    if (!config) return {sessionConfig: config, appServerStartupArgs};
-    const {hooks, projects, ...sessionConfig} = expandConfigTables(config, "projects");
+    if (!config) return {sessionConfig: config, appServerStartupArgs, permissionProfileIds: []};
+    const {hooks, projects, permissions, ...sessionConfig} = expandConfigTables(config, "projects", "permissions");
     if (hooks !== undefined) appServerStartupArgs.push(...configOverride("hooks", hooks));
     if (projects != null) appServerStartupArgs.push(...configOverride("projects", projects));
-    return {sessionConfig, appServerStartupArgs};
+    // `permissionProfile/list` ignores thread config: profiles defined only there would never be offered as modes.
+    if (permissions != null) appServerStartupArgs.push(...configOverride("permissions", permissions));
+    // Codex refuses to start with `[permissions]` profiles but no `default_permissions`; the session keeps its copy too.
+    if (permissions != null && typeof sessionConfig["default_permissions"] === "string") {
+        appServerStartupArgs.push(...configOverride("default_permissions", sessionConfig["default_permissions"]));
+    }
+    // The launcher owns these profiles, so a session may supply its own definition of one.
+    const permissionProfileIds = isRecord(permissions) ? Object.keys(permissions) : [];
+    return {sessionConfig, appServerStartupArgs, permissionProfileIds};
 }
 
 /** A Codex `-c key=value` override, the value written as TOML. */
